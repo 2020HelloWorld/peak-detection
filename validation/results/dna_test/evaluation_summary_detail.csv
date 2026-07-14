@@ -1,0 +1,8 @@
+﻿dataset_class,file,actual,predicted,is_error,severity_score,instrument_status
+benchmark,base1,negative,positive,False,0.4933333333333334,Critical
+benchmark,base2,negative,positive,False,0.5166666666666666,Critical
+bubble,bubble1,negative,positive,False,0.3233333333333333,Critical
+interference,int1,negative,positive,False,0.6000000000000001,Critical
+negative,neg1,negative,positive,False,0.4166666666666667,Critical
+noise,noise1,positive,positive,False,0.16,Warning
+noise,noise2,positive,positive,False,0.07,Warning

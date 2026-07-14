@@ -1,0 +1,2 @@
+﻿dataset_class,file,instrument_status,severity_score,noise_mean,noise_median,noise_max,noise_min,stability_score,range_ratio,n_warnings,warnings_json,suggestions,error_message,timestamp
+noise,noise2,Warning,0.07,0.16727038582850348,0.16740389357081875,0.20790276910165112,0.10892794487265639,0.8714934652113342,1.9086265635939659,1,"[""⚠ 高频纹波：7 点持续性高频抖动（疑似电源/接地噪声）""]","[""✓ 环境振动""]",,2026-07-14 12:33:59

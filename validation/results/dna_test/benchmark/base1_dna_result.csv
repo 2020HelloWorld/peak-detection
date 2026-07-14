@@ -1,0 +1,2 @@
+﻿dataset_class,file,instrument_status,severity_score,noise_mean,noise_median,noise_max,noise_min,stability_score,range_ratio,n_warnings,warnings_json,suggestions,error_message,timestamp
+benchmark,base1,Critical,0.4933333333333334,0.007918526353009254,0.008649276185527442,0.008899184546718087,0.005550818221382738,0.8591212099396532,1.6032203166799528,1,"[""⚠ 高频纹波：88 点持续性高频抖动（疑似电源/接地噪声）""]","[""✓ 电源稳定性"", ""✓ 环境振动""]",,2026-07-14 12:33:59
