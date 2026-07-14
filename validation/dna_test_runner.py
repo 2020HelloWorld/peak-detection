@@ -73,18 +73,19 @@ def run_one(path: str, cfg: AppConfig) -> dict:
 
         # 第一次 DNA — Noise Profile + Stats
         dna = DynamicNoiseAnalyzer(cfg.dna)
-        sigma_local, _, anomaly, stats = dna.analyze(x, y_corrected)
+        sigma_local, peak_mask, peak_windows, anomaly, noise_stats, y_dn = \
+            dna.analyze(x, y_corrected)
 
         # 保存 Noise Stats
         record.update({
             "instrument_status": anomaly.instrument_status,
             "severity_score": float(anomaly.severity_score),
-            "noise_mean": float(stats.mean),
-            "noise_median": float(stats.median),
-            "noise_max": float(stats.max),
-            "noise_min": float(stats.min),
-            "stability_score": float(stats.stability_score),
-            "range_ratio": float(stats.range_ratio),
+            "noise_mean": float(noise_stats.mean),
+            "noise_median": float(noise_stats.median),
+            "noise_max": float(noise_stats.max),
+            "noise_min": float(noise_stats.min),
+            "stability_score": float(noise_stats.stability_score),
+            "range_ratio": float(noise_stats.range_ratio),
             "n_warnings": len(anomaly.warnings),
             "warnings_json": json.dumps(anomaly.warnings, ensure_ascii=False),
             "suggestions": json.dumps(anomaly.suggestions, ensure_ascii=False),

@@ -1,2 +1,2 @@
 ﻿dataset_class,file,instrument_status,severity_score,noise_mean,noise_median,noise_max,noise_min,stability_score,range_ratio,n_warnings,warnings_json,suggestions,error_message,timestamp
-bubble,bubble1,Critical,0.32333333333333336,0.0082171940951555,0.008152925224806021,0.011048798540357953,0.006245129146990245,0.9112019857944813,1.7691865580846748,1,"[""⚠ 高频纹波：37 点持续性高频抖动（疑似电源/接地噪声）""]","[""✓ 电源稳定性"", ""✓ 环境振动""]",,2026-07-14 12:33:59
+bubble,bubble1,Normal,0.0,0.007799160782854325,0.007949826892666802,0.009621461970478723,0.005735575287291077,0.8464652908008574,1.6775060021961559,0,[],"[""✓ System normal""]",,2026-07-14 17:13:58

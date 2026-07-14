@@ -715,9 +715,12 @@ class MainWindow(QMainWindow):
             if self.cfg.dna.enable:
                 from algorithms import DynamicNoiseAnalyzer
                 dna = DynamicNoiseAnalyzer(self.cfg.dna)
-                sigma_local, pwindows, anomaly, noise_stats = dna.analyze(
-                    self.x, y_corrected
-                )
+                result = dna.analyze(self.x, y_corrected)
+                sigma_local = result[0]
+                pwindows = result[2]
+                anomaly = result[3]
+                noise_stats = result[4]
+                y_dn = result[5]
                 self.dna_sigma_local = sigma_local
                 self.dna_peak_windows = pwindows
                 self.dna_anomaly = anomaly
@@ -725,7 +728,8 @@ class MainWindow(QMainWindow):
 
                 # DNA ③ 自适应滤波
                 if self.cfg.dna.adaptive_filter_enable:
-                    y_corrected = dna._adaptive_filter(y_corrected, sigma_local)
+                    y_corrected = y_dn
+                noise = float(np.median(sigma_local))   # 用局部噪声中位替代全局
                 noise = float(np.median(sigma_local))   # 用局部噪声中位替代全局
                 if anomaly.warnings:
                     self.statusBar().showMessage(

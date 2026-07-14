@@ -1,8 +1,8 @@
 ﻿dataset_class,file,instrument_status,1_NoiseProfile,2_NoiseStats,3_AdaptiveFilter,4_PeakBoundary,5_DynamicSNR,6_AnomalyDetection
-benchmark,base1,Critical,True,True,True,True,True,True
-benchmark,base2,Critical,True,True,True,True,True,True
-bubble,bubble1,Critical,True,True,True,True,True,True
-interference,int1,Critical,True,True,True,True,True,True
-negative,neg1,Critical,True,True,True,True,True,True
-noise,noise1,Warning,True,True,True,True,True,True
-noise,noise2,Warning,True,True,True,True,True,True
+benchmark,base1,Normal,True,True,True,True,True,True
+benchmark,base2,Normal,True,True,True,True,True,True
+bubble,bubble1,Normal,True,True,True,True,True,True
+interference,int1,Normal,True,True,True,True,True,True
+negative,neg1,Normal,False,True,True,True,True,True
+noise,noise1,Normal,True,True,True,True,True,True
+noise,noise2,Normal,True,True,True,True,True,True

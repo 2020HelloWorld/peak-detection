@@ -34,6 +34,11 @@ from algorithms import (
 )
 
 
+def stats_median(arr: np.ndarray) -> float:
+    v = float(np.median(arr))
+    return v if v > 0 else 1e-6
+
+
 def load_csv(path: str, x_col: str, y_col: str):
     """读 CSV（老师文件中列名是 x, Curvel）。"""
     try:
@@ -105,22 +110,20 @@ def run(cfg: AppConfig, input_path: str, tag: str = ""):
     print("[2/5] 预处理（平滑 + 基线）")
     y_smooth, baseline, y_corrected = preprocess(x, y, cfg.preprocess)
 
-    # ---- Step 2.5: 动态噪声分析（DNA）----
+    # ---- Step 2.5: 动态噪声分析（DNA，Peak-aware）----
     dna = DynamicNoiseAnalyzer(cfg.dna)
-    # 第一次：仅获取 Noise Profile (sigma_local) 和统计；Step 3.5 会重跑以注入 PeakWindow
-    sigma_local, _, anomaly, noise_stats = dna.analyze(x, y_corrected)
+    # 一次完成：PeakMask → Residual Noise → PeakWindow → Anomaly → Stats
+    sigma_local, peak_mask, peak_windows, anomaly, noise_stats, y_dn = \
+        dna.analyze(x, y_corrected)
     print(f"[2.5] σ_local: median={float(np.median(sigma_local)):.4g}  "
           f"min={float(np.min(sigma_local)):.4g}  max={float(np.max(sigma_local)):.4g}")
     print(f"       Noise Stats: mean={noise_stats.mean:.4g}  "
-          f"fluctuation={noise_stats.fluctuation_rate:.3f}  "
           f"stability={noise_stats.stability_score:.3f}  "
           f"range_ratio={noise_stats.range_ratio:.1f}×")
-
-    # DNA ③ 自适应滤波 —— 替换 y_corrected 给后续候选峰检测用
+    print(f"       Peak Windows: {len(peak_windows)} peaks")
     if cfg.dna.adaptive_filter_enable:
-        y_corrected = dna._adaptive_filter(y_corrected, sigma_local)
-        print("       ✓ 已应用自适应滤波（按 σ(x) 动态调节 savgol 窗口）")
-
+        y_corrected = y_dn
+        print("       ✓ 已应用自适应滤波")
     if anomaly.warnings:
         print("       ⚠ 异常告警:")
         for w in anomaly.warnings:
@@ -131,19 +134,15 @@ def run(cfg: AppConfig, input_path: str, tag: str = ""):
             print(f"       建议检查: {' / '.join(anomaly.suggestions)}")
 
     # ---- Step 3: 候选峰（宽松阈值的 find_peaks）----
-    noise = float(np.median(sigma_local))   # 用局部噪声的中位作为兼容性 σ
+    noise = stats_median(sigma_local)
     det = detect_all_peaks(x, y_corrected, cfg.peak, noise=noise)
     n_pos, n_neg = len(det["positive"]["peaks"]), len(det["negative"]["peaks"])
     print(f"[3/5] 候选峰检测（宽松）：共 {n_pos + n_neg}（正 {n_pos}，负 {n_neg}）")
 
-    # ---- Step 3.5: DNA 重跑，传入候选峰以生成 PeakWindow（⑤ SNR Tracking）+ 异常检测（⑥）----
+    # ---- Step 3.5: DNA PeakWindow 补充 + 告警 ----
     peak_windows = None
     if cfg.dna.enable:
-        all_peaks = np.concatenate([det["positive"]["peaks"], det["negative"]["peaks"]])
-        sigma_local, peak_windows, anomaly, noise_stats = dna.analyze(
-            x, y_corrected, peak_indices=all_peaks
-        )
-        print(f"       ✓ DNA PeakWindow: {len(peak_windows)} 个峰的 Height/LocalNoise/SNR")
+        print(f"       (Peak-aware DNA 已在Step 2.5 完成；PeakWindow 数量={len(peak_windows or [])})")
         if anomaly.warnings:
             print("       ⚠ 异常告警:")
             for w in anomaly.warnings:
