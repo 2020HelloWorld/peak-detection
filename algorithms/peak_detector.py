@@ -23,10 +23,85 @@ def _abs_threshold(cfg_value: float, cfg_is_relative: bool, noise: float) -> flo
     return cfg_value
 
 
-def detect_positive_peaks(y: np.ndarray, cfg: PeakDetectConfig, noise: float):
+def _search_noise(noise: float, noise_profile: np.ndarray | None) -> float:
+    """候选搜索使用低分位噪声，随后再按峰位置的局部噪声严格门控。"""
+    if noise_profile is None or len(noise_profile) == 0:
+        return max(float(noise), 1e-12)
+    finite = np.asarray(noise_profile, dtype=float)
+    finite = finite[np.isfinite(finite) & (finite > 0)]
+    if len(finite) == 0:
+        return max(float(noise), 1e-12)
+    return max(float(np.percentile(finite, 10)), 1e-12)
+
+
+def _select_properties(properties: dict, keep: np.ndarray) -> dict:
+    """按峰筛选掩码同步裁剪 scipy find_peaks 的属性数组。"""
+    out = {}
+    n = len(keep)
+    for key, value in properties.items():
+        arr = np.asarray(value)
+        out[key] = arr[keep] if arr.ndim > 0 and len(arr) == n else value
+    return out
+
+
+def _apply_predetection_gate(peaks: np.ndarray, properties: dict,
+                             height_factor: float, prom_factor: float,
+                             relative: bool,
+                             noise_profile: np.ndarray | None,
+                             exclude_mask: np.ndarray | None,
+                             protected_mask: np.ndarray | None = None,
+                             min_snr: float | np.ndarray | None = None):
+    """在峰特征提取之前按动态局部噪声和伪峰掩码门控候选顶点。"""
+    if len(peaks) == 0:
+        return peaks, properties
+    keep = np.ones(len(peaks), dtype=bool)
+    if exclude_mask is not None:
+        mask = np.asarray(exclude_mask, dtype=bool)
+        keep &= ~mask[np.clip(peaks, 0, len(mask) - 1)]
+
+    if noise_profile is not None:
+        profile = np.asarray(noise_profile, dtype=float)
+        local = np.maximum(profile[np.clip(peaks, 0, len(profile) - 1)], 1e-12)
+        heights = np.abs(np.asarray(properties.get("peak_heights",
+                                                   np.zeros(len(peaks))), dtype=float))
+        prominences = np.asarray(properties.get("prominences",
+                                                np.zeros(len(peaks))), dtype=float)
+        if relative:
+            keep &= heights >= height_factor * local
+            keep &= prominences >= prom_factor * local
+        if min_snr is not None:
+            if np.isscalar(min_snr):
+                local_snr_threshold = np.full(
+                    len(peaks), float(min_snr), dtype=float)
+            else:
+                snr_profile = np.asarray(min_snr, dtype=float)
+                local_snr_threshold = snr_profile[
+                    np.clip(peaks, 0, len(snr_profile) - 1)]
+            snr_ok = ((local_snr_threshold <= 0)
+                      | (prominences >= local_snr_threshold * local))
+            if protected_mask is not None:
+                protected = np.asarray(protected_mask, dtype=bool)
+                snr_ok |= protected[np.clip(peaks, 0, len(protected) - 1)]
+            keep &= snr_ok
+        properties = dict(properties)
+        properties["local_noise"] = local
+        properties["dynamic_height_threshold"] = height_factor * local
+        properties["dynamic_prominence_threshold"] = prom_factor * local
+        if min_snr is not None:
+            properties["dynamic_snr_threshold"] = local_snr_threshold
+
+    return peaks[keep], _select_properties(properties, keep)
+
+
+def detect_positive_peaks(y: np.ndarray, cfg: PeakDetectConfig, noise: float,
+                          noise_profile: np.ndarray | None = None,
+                          exclude_mask: np.ndarray | None = None,
+                          protected_mask: np.ndarray | None = None,
+                          min_snr: float | np.ndarray | None = None):
     """检测正峰。"""
-    height = _abs_threshold(cfg.positive_height, cfg.positive_height_is_relative, noise)
-    prom = _abs_threshold(cfg.positive_prominence, cfg.positive_height_is_relative, noise)
+    search_noise = _search_noise(noise, noise_profile)
+    height = _abs_threshold(cfg.positive_height, cfg.positive_height_is_relative, search_noise)
+    prom = _abs_threshold(cfg.positive_prominence, cfg.positive_height_is_relative, search_noise)
     peaks, props = find_peaks(
         y,
         height=height,
@@ -34,17 +109,25 @@ def detect_positive_peaks(y: np.ndarray, cfg: PeakDetectConfig, noise: float):
         distance=cfg.positive_distance,
         width=cfg.positive_width,
     )
-    return peaks, props
+    return _apply_predetection_gate(
+        peaks, props, cfg.positive_height, cfg.positive_prominence,
+        cfg.positive_height_is_relative, noise_profile, exclude_mask,
+        protected_mask=protected_mask, min_snr=min_snr)
 
 
-def detect_negative_peaks(y: np.ndarray, cfg: PeakDetectConfig, noise: float):
+def detect_negative_peaks(y: np.ndarray, cfg: PeakDetectConfig, noise: float,
+                          noise_profile: np.ndarray | None = None,
+                          exclude_mask: np.ndarray | None = None,
+                          protected_mask: np.ndarray | None = None,
+                          min_snr: float | np.ndarray | None = None):
     """检测负峰：对曲线取反后检测。
 
     注意：negative_height 指负峰"下探"的绝对幅度，所以取反后仍是 height 阈值。
     """
     y_inv = -y
-    height = _abs_threshold(cfg.negative_height, cfg.negative_height_is_relative, noise)
-    prom = _abs_threshold(cfg.negative_prominence, cfg.negative_height_is_relative, noise)
+    search_noise = _search_noise(noise, noise_profile)
+    height = _abs_threshold(cfg.negative_height, cfg.negative_height_is_relative, search_noise)
+    prom = _abs_threshold(cfg.negative_prominence, cfg.negative_height_is_relative, search_noise)
     peaks, props = find_peaks(
         y_inv,
         height=height,
@@ -59,7 +142,10 @@ def detect_negative_peaks(y: np.ndarray, cfg: PeakDetectConfig, noise: float):
     if "prominences" in props:
         props = dict(props)
         props["prominences"] = props["prominences"]  # prominence 是相对量，保持不变
-    return peaks, props
+    return _apply_predetection_gate(
+        peaks, props, cfg.negative_height, cfg.negative_prominence,
+        cfg.negative_height_is_relative, noise_profile, exclude_mask,
+        protected_mask=protected_mask, min_snr=min_snr)
 
 
 def _dedupe(pos_peaks: np.ndarray, neg_peaks: np.ndarray,
@@ -115,7 +201,11 @@ def _dedupe(pos_peaks: np.ndarray, neg_peaks: np.ndarray,
 
 def detect_all_peaks(x: np.ndarray, y: np.ndarray,
                      cfg: PeakDetectConfig,
-                     noise: float | None = None) -> dict:
+                     noise: float | None = None,
+                     noise_profile: np.ndarray | None = None,
+                     exclude_mask: np.ndarray | None = None,
+                     protected_mask: np.ndarray | None = None,
+                     min_snr: float | np.ndarray | None = None) -> dict:
     """正负峰统一入口。
 
     Returns
@@ -132,10 +222,25 @@ def detect_all_peaks(x: np.ndarray, y: np.ndarray,
     if noise == 0:
         noise = 1e-6
 
-    pos_peaks, pos_props = detect_positive_peaks(y, cfg, noise)
+    if noise_profile is not None and len(noise_profile) != len(y):
+        raise ValueError("noise_profile 长度必须与 y 一致")
+    if exclude_mask is not None and len(exclude_mask) != len(y):
+        raise ValueError("exclude_mask 长度必须与 y 一致")
+    if protected_mask is not None and len(protected_mask) != len(y):
+        raise ValueError("protected_mask 长度必须与 y 一致")
+    if min_snr is not None and not np.isscalar(min_snr) and len(min_snr) != len(y):
+        raise ValueError("min_snr 数组长度必须与 y 一致")
+
+    pos_peaks, pos_props = detect_positive_peaks(
+        y, cfg, noise, noise_profile=noise_profile,
+        exclude_mask=exclude_mask, protected_mask=protected_mask,
+        min_snr=min_snr)
 
     if cfg.enable_negative:
-        neg_peaks, neg_props = detect_negative_peaks(y, cfg, noise)
+        neg_peaks, neg_props = detect_negative_peaks(
+            y, cfg, noise, noise_profile=noise_profile,
+            exclude_mask=exclude_mask, protected_mask=protected_mask,
+            min_snr=min_snr)
     else:
         neg_peaks = np.asarray([], dtype=int)
         neg_props = {}
@@ -150,4 +255,8 @@ def detect_all_peaks(x: np.ndarray, y: np.ndarray,
         "positive": {"peaks": pos_peaks, "properties": pos_props},
         "negative": {"peaks": neg_peaks, "properties": neg_props},
         "noise": noise,
+        "noise_profile": noise_profile,
+        "exclude_mask": exclude_mask,
+        "protected_mask": protected_mask,
+        "min_snr": min_snr,
     }

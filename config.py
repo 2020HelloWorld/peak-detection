@@ -109,6 +109,23 @@ class DynamicNoiseConfig:
     """
     enable: bool = True                 # 总开关
 
+    # ⓪ 峰前噪声门控
+    # 只清理高置信度的极窄脉冲；正常宽峰和不确定事件进入后续正式峰检测。
+    prefilter_enable: bool = True
+    artifact_sigma: float = 8.0         # 相对局部噪声的最小残差倍数
+    artifact_slope_sigma: float = 6.0   # 相对局部噪声的最小瞬时斜率倍数
+    artifact_max_width: float = 2.5     # 可自动清理的最大半高宽（采样点）
+    artifact_median_window: int = 9     # 计算脉冲残差的中值窗口（奇数）
+    artifact_padding: int = 1           # 标记/修复区域向左右扩展的采样点数
+    protect_min_width: float = 5.0      # 达到该宽度的疑似峰进入保护区
+    protect_snr: float = 3.0            # 构建正常峰保护区的最小 prominence/σ
+    noise_candidate_floor_snr: float = 0.5  # 搜索可能进入峰检测器的弱波动
+    predetection_snr: float = 3.0       # 自适应 SNR 系数的基准值 k0
+    adaptive_snr_enable: bool = True    # 使 k 随局部噪声相对水平动态变化
+    adaptive_snr_min: float = 2.0       # 低噪声区降低阈值，保留痕量信号
+    adaptive_snr_max: float = 6.0       # 高噪声区提高阈值，抑制假峰
+    adaptive_snr_log_gain: float = 0.75 # k(x)=k0+gain*log2(σ(x)/σ_ref)
+
     # ① 局部噪声估计
     window: int = 60                    # 滑动窗口（采样点，推荐 40~80）
     step: int = 30                      # 滑动步长

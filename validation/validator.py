@@ -25,7 +25,7 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from config import AppConfig
-from algorithms import preprocess, DynamicNoiseAnalyzer
+from algorithms import run_detection_pipeline
 
 logger = logging.getLogger("validator")
 logging.basicConfig(level=logging.INFO,
@@ -45,9 +45,10 @@ def run_one(path: str, cfg: AppConfig) -> dict:
     logger.info("处理文件: %s", tag)
     try:
         _, x, y = load_csv(path, cfg.x_col, cfg.y_col)
-        y_smooth, baseline, y_corrected = preprocess(x, y, cfg.preprocess)
-        dna = DynamicNoiseAnalyzer(cfg.dna)
-        sigma_local, _, anomaly, stats = dna.analyze(x, y_corrected)
+        pipeline = run_detection_pipeline(x, y, cfg)
+        sigma_local = pipeline.sigma_local
+        anomaly = pipeline.anomaly
+        stats = pipeline.noise_stats
 
         result = {
             "file": tag,
@@ -61,6 +62,8 @@ def run_one(path: str, cfg: AppConfig) -> dict:
             "noise_max": float(stats.max),
             "noise_min": float(stats.min),
             "stability_score": float(stats.stability_score),
+            "n_artifacts": len(pipeline.gate.artifacts),
+            "n_predetection_exclusions": len(pipeline.gate.artifacts),
             "pass": anomaly.instrument_status != "Critical",
         }
         return result
@@ -78,6 +81,8 @@ def run_one(path: str, cfg: AppConfig) -> dict:
             "noise_max": 0.0,
             "noise_min": 0.0,
             "stability_score": 0.0,
+            "n_artifacts": 0,
+            "n_predetection_exclusions": 0,
             "pass": False,
         }
 

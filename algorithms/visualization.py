@@ -107,12 +107,16 @@ def plot_peaks(x: np.ndarray, y_corrected: np.ndarray,
                features: list[dict],
                out_path: str,
                cfg: AppConfig,
-               title: str = "色谱峰检测结果"):
+               title: str = "色谱峰检测结果",
+               artifact_events: list | None = None):
     _style(cfg)
     FP, FP_TITLE, FP_ANNO = _cjk_fp(10), _cjk_fp(13), _cjk_fp(7)
     fig, ax = plt.subplots(figsize=(13, 6))
     ax.plot(x, y_corrected, color="k", lw=0.9, label="信号")
     ax.axhline(0, color="gray", lw=0.8, ls=":")
+    for i, event in enumerate(artifact_events or []):
+        ax.axvspan(event.x_start, event.x_end, color="#ff6b6b", alpha=0.18,
+                   label="峰前已排除波动" if i == 0 else None)
 
     if not features:
         ax.set_title(f"{title}  •  未识别到峰", fontproperties=FP_TITLE)

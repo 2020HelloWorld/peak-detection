@@ -69,7 +69,8 @@ def als_baseline(y: np.ndarray, lam: float = 1e6, p: float = 0.01, niter: int = 
     """
     L = len(y)
     # 二阶差分矩阵 D
-    D = sparse.diags([1, -2, 1], [0, -1, -2], shape=(L, L - 2))
+    D = sparse.diags([1, -2, 1], [0, -1, -2],
+                     shape=(L, L - 2), dtype=float)
     H = lam * D.dot(D.T)
     w = np.ones(L)
     for _ in range(niter):

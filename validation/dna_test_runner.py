@@ -23,7 +23,7 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from config import AppConfig
-from algorithms import preprocess, detect_all_peaks, DynamicNoiseAnalyzer
+from algorithms import preprocess, run_detection_pipeline
 
 logging.basicConfig(
     level=logging.INFO,
@@ -61,6 +61,8 @@ def run_one(path: str, cfg: AppConfig) -> dict:
         "stability_score": None,
         "range_ratio": None,
         "n_warnings": 0,
+        "n_artifacts": 0,
+        "n_predetection_exclusions": 0,
         "warnings_json": "[]",
         "suggestions": "[]",
         "error_message": "",
@@ -69,12 +71,12 @@ def run_one(path: str, cfg: AppConfig) -> dict:
 
     try:
         _, x, y = load_csv(path, cfg.x_col, cfg.y_col)
-        y_smooth, baseline, y_corrected = preprocess(x, y, cfg.preprocess)
-
-        # 第一次 DNA — Noise Profile + Stats
-        dna = DynamicNoiseAnalyzer(cfg.dna)
-        sigma_local, peak_mask, peak_windows, anomaly, noise_stats, y_dn = \
-            dna.analyze(x, y_corrected)
+        pipeline = run_detection_pipeline(x, y, cfg)
+        sigma_local = pipeline.sigma_local
+        peak_mask = pipeline.peak_mask
+        peak_windows = pipeline.peak_windows
+        anomaly = pipeline.anomaly
+        noise_stats = pipeline.noise_stats
 
         # 保存 Noise Stats
         record.update({
@@ -87,6 +89,8 @@ def run_one(path: str, cfg: AppConfig) -> dict:
             "stability_score": float(noise_stats.stability_score),
             "range_ratio": float(noise_stats.range_ratio),
             "n_warnings": len(anomaly.warnings),
+            "n_artifacts": len(pipeline.gate.artifacts),
+            "n_predetection_exclusions": len(pipeline.gate.artifacts),
             "warnings_json": json.dumps(anomaly.warnings, ensure_ascii=False),
             "suggestions": json.dumps(anomaly.suggestions, ensure_ascii=False),
         })

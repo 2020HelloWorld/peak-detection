@@ -73,9 +73,42 @@ class PeakQualityFilter:
             out.append(d)
         return out
 
+    @staticmethod
+    def enrich_with_noise_profile(features: list[dict],
+                                  sigma_local: np.ndarray,
+                                  artifact_mask: np.ndarray | None = None
+                                  ) -> list[dict]:
+        """按正式检测峰顶位置写入局部噪声、动态 SNR 和门控标记。
+
+        与粗检测 PeakWindow 按顶点精确匹配不同，此方法直接使用最终峰的
+        peak_index，因此不会因为两次检测顶点相差几个采样点而丢失 SNR。
+        """
+        sigma = np.asarray(sigma_local, dtype=float)
+        mask = (np.asarray(artifact_mask, dtype=bool)
+                if artifact_mask is not None else None)
+        out: list[dict] = []
+        for feature in features:
+            item = dict(feature)
+            idx = int(item.get("peak_index", -1))
+            if 0 <= idx < len(sigma):
+                local_noise = max(float(sigma[idx]), 1e-12)
+                item["local_noise"] = local_noise
+                item["snr"] = abs(float(item.get("height", 0.0))) / local_noise
+                item["artifact_masked"] = bool(mask[idx]) if mask is not None else False
+            else:
+                item["local_noise"] = None
+                item["snr"] = None
+                item["artifact_masked"] = None
+            out.append(item)
+        return out
+
     # -------- 单峰过滤规则（返回未通过的规则名列表） --------
     def _check_one(self, f: dict) -> List[str]:
         reasons: List[str] = []
+
+        # 峰前噪声门控的排除标记（正常情况下该类顶点不会进入正式候选集）。
+        if f.get("artifact_masked") is True:
+            reasons.append("峰顶位于峰前已排除波动区")
 
         # 1) 绝对峰高阈值（或相对噪声倍数）
         h = float(f.get("height", 0.0))

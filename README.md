@@ -7,13 +7,14 @@
 ## 三级架构 + DNA 流程
 
 ```
-CSV ──→ [预处理] ──→ [候选峰检测] ──→ [特征计算] ──→ [质量过滤] ──→ Excel + PNG
-         平滑+ALS     find_peaks      峰高/面积/       打标 keep=
-                               半高宽/prom       True/False
+CSV → [峰前噪声门控] → [预处理/动态滤波] → [正式峰检测] → [特征计算] → [质量复核] → Excel + PNG
+       保护正常宽峰       平滑+ALS+σ(x)    artifact_mask   峰高/面积/      keep=True/False
+       标记/修复脉冲                       动态局部阈值      半高宽/SNR
 
                    ┌───────────────────── DNA ─────────────────────┐
                    │                                              │
                    │ ① 局部噪声估计（Noise Profile σ(x)）           │
+                   │ ⓪ 峰前伪峰门控（impulse / low-SNR fluctuation）│
                    │ ② 噪声轮廓分析（Noise Stats）                  │
                    │ ③ 自适应滤波（按 σ(x) 动态 Savgol 窗口）       │
                    │ ④ 峰起止点判定（slope + SNR hysteresis）       │
@@ -85,6 +86,9 @@ python main.py --input "data/xxx.csv" --dna-disable
 
 # 调 SNR 过滤阈值
 python main.py --input "data/xxx.csv" --f-min-snr 5.0
+
+# 调整自适应 SNR 的基准 k0（默认 3；实际阈值为 k(x)×σ(x)）
+python main.py --input "data/xxx.csv" --dna-predetect-snr 3.0
 ```
 
 ### 方式 B：图形界面（推荐）
@@ -118,20 +122,26 @@ x,Curvel
 - `output/result_<tag>.png`：峰标注图（仅 keep=True）
 - `output/peaks_<tag>.xlsx`：保留峰参数
 - `output/peaks_<tag>_all.xlsx`：全部候选峰 + keep 过滤原因
-- `output/noise_<tag>.xlsx`：DNA Noise Profile / Stats / PeakWindow SNR
+- `output/noise_model_<tag>.xlsx`：逐点局部噪声、正/负动态检测阈值、边界阈值和自适应滤波窗口（DNA 主输出）
+- `output/noise_artifacts_<tag>.xlsx`：峰前已排除波动、区间、类型、实际 SNR、动态 k(x)、置信度和原因；不计入仪器异常告警
+- `output/noise_diagnostics_<tag>.xlsx`：独立的仪器状态、异常点数、告警和检查建议（辅助输出）
 
 ---
 
-## DNA 模块 6 项子功能
+## DNA 动态噪声模型 + 辅助诊断
+
+DNA 不是噪声分类器。它首先为正式峰检测提供逐点动态噪声模型；峰前已排除波动是检测决策，仪器状态诊断是独立的辅助信息，两者不会相互计数。
 
 | # | 功能 | 输出 |
 |---|---|---|
+| ⓪ | 峰前门控；正常宽峰保护；脉冲修复；低 SNR 波动排除 | artifact_mask / protected_peak_mask / exclusions / y_clean |
 | ① | 局部噪声估计（Noise Profile σ(x)） | 每采样点噪声 |
 | ② | 噪声轮廓分析（Noise Stats） | mean / median / max / min / fluctuation / stability / range_ratio |
 | ③ | 自适应滤波（σ → Savgol 窗口 11/21/31） | 滤波后信号 |
-| ④ | 峰起止点判定（slope + SNR hysteresis） | PeakWindow.start/end |
-| ⑤ | 动态 SNR 跟踪（Height / Local Noise） | PeakWindow.snr |
-| ⑥ | 异常噪声识别（尖刺 / 漂移 / 纹波） | instrument_status + warnings + suggestions |
+| ④ | 动态阈值（基线校正后为 ±k(x)×σ(x)，k 随相对噪声水平变化） | dynamic SNR k(x) / positive/negative threshold |
+| ⑤ | 峰起止点辅助（局部 slope + 动态 SNR） | peak_start/end_idx/x |
+| ⑥ | 动态 SNR 跟踪（Height / Local Noise） | feature.snr |
+| ⑦ | 仪器辅助诊断（尖刺 / 漂移 / 纹波） | instrument_status + warnings + suggestions |
 
 ### 仪器状态评级
 - **Normal** — 无明显异常

@@ -72,9 +72,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config import AppConfig
 from algorithms import (
     preprocess,
-    detect_all_peaks,
-    compute_peak_features,
-    assign_polarity,
+    run_detection_pipeline,
 )
 
 
@@ -84,6 +82,7 @@ class PeakTable(QTableWidget):
     HEADERS = [
         "峰序号(索引)", "峰位(x)", "峰高", "prominence",
         "半高宽", "峰左(x)", "峰右(x)", "面积", "极性",
+        "局部噪声", "动态SNR", "动态起点(x)", "动态终点(x)",
         "保留", "过滤原因",
     ]
 
@@ -104,6 +103,8 @@ class PeakTable(QTableWidget):
                 f["peak_index"], f["x_position"], f["height"], f.get("prominence"),
                 f["width"], f["width_left_x"], f["width_right_x"], f["area"],
                 f["polarity"],
+                f.get("local_noise"), f.get("snr"),
+                f.get("peak_start_x"), f.get("peak_end_x"),
                 "✓" if keep else "✗",
                 reasons,
             ]
@@ -256,38 +257,14 @@ def _summarize_row(name, features, out_subdir, enable_negative) -> dict:
 
 
 def _run_one_in_memory(x, y, cfg: AppConfig):
-    """跑一次检测，仅返回结果，不写文件。"""
-    y_smooth, baseline, y_corrected = preprocess(x, y, cfg.preprocess)
-    noise = cfg.estimate_noise(y_corrected)
-    det = detect_all_peaks(x, y_corrected, cfg.peak, noise=noise)
-
-    features = []
-    if len(det["positive"]["peaks"]):
-        fp = compute_peak_features(
-            x, y_corrected, det["positive"]["peaks"],
-            det["positive"]["properties"],
-            rel_height=cfg.peak.positive_rel_height,
-        )
-        assign_polarity(fp, [False] * len(fp))
-        features.extend(fp)
-    if cfg.peak.enable_negative and len(det["negative"]["peaks"]):
-        y_inv = -y_corrected
-        fn = compute_peak_features(
-            x, y_inv, det["negative"]["peaks"],
-            det["negative"]["properties"],
-            rel_height=cfg.peak.negative_rel_height,
-        )
-        for f in fn:
-            f["height"] = -f["height"]
-            f["area"] = -f["area"]
-        assign_polarity(fn, [True] * len(fn))
-        features.extend(fn)
-    features = sorted(features, key=lambda f: f["x_position"])
-    return y_smooth, baseline, y_corrected, features, det, noise
+    """跑统一的峰前门控/正式检测流程，仅返回内存结果。"""
+    result = run_detection_pipeline(x, y, cfg)
+    return (result.y_smooth, result.baseline, result.y_detection,
+            result.features, result.detection, result.noise, result)
 
 
 def _save_one(x, y, y_smooth, baseline, y_corrected, features,
-              cfg: AppConfig, out_subdir: str):
+              cfg: AppConfig, out_subdir: str, artifacts=None, pipeline=None):
     """保存一份 PNG + Excel 到 out_subdir。
 
     PNG 只画 keep=True 的峰；Excel 包含全部候选峰 + keep/过滤原因列。
@@ -300,7 +277,8 @@ def _save_one(x, y, y_smooth, baseline, y_corrected, features,
                   os.path.join(out_subdir, f"baseline_{tag}.png"), cfg)
     plot_peaks(x, y_corrected, kept,
                os.path.join(out_subdir, f"result_{tag}.png"),
-               cfg, title=f"峰检测 · {tag} （保留 {len(kept)}/{len(features)}）")
+               cfg, title=f"峰检测 · {tag} （保留 {len(kept)}/{len(features)}）",
+               artifact_events=artifacts)
     df = pd.DataFrame(features)
     if len(df):
         df = df.rename(columns={
@@ -308,10 +286,55 @@ def _save_one(x, y, y_smooth, baseline, y_corrected, features,
             "height": "峰高", "prominence": "相对 prominence",
             "width": "半高宽", "width_left_x": "峰左(x)",
             "width_right_x": "峰右(x)", "area": "面积(梯形)",
-            "polarity": "极性", "keep": "保留",
+            "polarity": "极性", "local_noise": "局部噪声",
+            "snr": "动态SNR", "artifact_masked": "峰前已排除区",
+            "peak_start_idx": "动态起点索引",
+            "peak_end_idx": "动态终点索引(不含)",
+            "peak_start_x": "动态起点(x)",
+            "peak_end_x": "动态终点(x)",
+            "boundary_method": "边界方法",
+            "boundary_snr_floor": "边界SNR阈值",
+            "keep": "保留",
             "rejection_reasons": "过滤原因",
         })
     df.to_excel(os.path.join(out_subdir, f"peaks_{tag}.xlsx"), index=False)
+    artifact_rows = [event.to_dict() for event in (artifacts or [])]
+    pd.DataFrame(artifact_rows).to_excel(
+        os.path.join(out_subdir, f"noise_artifacts_{tag}.xlsx"), index=False)
+    if pipeline is not None:
+        model = pipeline.noise_model
+        pd.DataFrame({
+            "x": x,
+            "local_noise_sigma": model.sigma_local,
+            "dynamic_snr_threshold_k": model.snr_threshold,
+            "positive_detection_threshold": model.detection_threshold,
+            "negative_detection_threshold": -model.detection_threshold,
+            "boundary_amplitude_threshold": model.boundary_threshold,
+            "adaptive_filter_window": model.filter_window,
+            "protected_peak": pipeline.gate.protected_peak_mask,
+            "predetection_excluded_waveform": pipeline.gate.artifact_mask,
+        }).to_excel(
+            os.path.join(out_subdir, f"noise_model_{tag}.xlsx"), index=False)
+        report = pipeline.anomaly
+        stats = pipeline.noise_stats
+        pd.DataFrame([{
+            "instrument_status": report.instrument_status,
+            "severity_score": report.severity_score,
+            "warning_count": len(report.warnings),
+            "warnings": " | ".join(report.warnings),
+            "suggestions": " | ".join(report.suggestions),
+            "spike_points": int(report.spike_mask.sum()),
+            "ripple_points": int(report.hump_mask.sum()),
+            "drift_points": int(report.drift_mask.sum()),
+            "noise_mean": stats.mean,
+            "noise_median": stats.median,
+            "noise_max": stats.max,
+            "noise_min": stats.min,
+            "noise_stability": stats.stability_score,
+            "noise_range_ratio": stats.range_ratio,
+        }]).to_excel(
+            os.path.join(out_subdir, f"noise_diagnostics_{tag}.xlsx"),
+            index=False)
 
 
 class ComparisonPanel(QWidget):
@@ -390,6 +413,14 @@ class MainWindow(QMainWindow):
         self.y_smooth = None
         self.baseline = None
         self.y_corrected = None
+        self.dna_sigma_local = None
+        self.dna_peak_windows = []
+        self.dna_anomaly = None
+        self.dna_noise_stats = None
+        self.dna_noise_model = None
+        self.dna_artifact_mask = None
+        self.dna_protected_mask = None
+        self.dna_artifacts = []
 
         self._build_ui()
 
@@ -522,11 +553,35 @@ class MainWindow(QMainWindow):
         left_layout.addWidget(filt_box)
 
         # ---- DNA：动态噪声分析 ----
-        dna_box = QGroupBox("DNA：动态噪声分析（局部噪声 + 异常告警）")
+        dna_box = QGroupBox("DNA：动态噪声模型（峰前门控 + 局部噪声）")
         dna_form = QFormLayout(dna_box)
         self.cb_dna_enable = QCheckBox("启用 DNA")
         self.cb_dna_enable.setChecked(True)
         dna_form.addRow(self.cb_dna_enable)
+
+        self.cb_dna_prefilter = QCheckBox("正式峰检测前标记并清理高置信度脉冲候选")
+        self.cb_dna_prefilter.setChecked(True)
+        dna_form.addRow(self.cb_dna_prefilter)
+
+        self.spin_dna_artifact_sigma = QDoubleSpinBox()
+        self.spin_dna_artifact_sigma.setRange(3.0, 100.0)
+        self.spin_dna_artifact_sigma.setDecimals(1)
+        self.spin_dna_artifact_sigma.setValue(8.0)
+        self.spin_dna_artifact_sigma.setSuffix(" σ")
+        dna_form.addRow(QLabel("脉冲残差阈值"), self.spin_dna_artifact_sigma)
+
+        self.spin_dna_artifact_width = QDoubleSpinBox()
+        self.spin_dna_artifact_width.setRange(0.5, 10.0)
+        self.spin_dna_artifact_width.setDecimals(1)
+        self.spin_dna_artifact_width.setValue(2.5)
+        self.spin_dna_artifact_width.setSuffix(" 采样点")
+        dna_form.addRow(QLabel("脉冲最大半高宽"), self.spin_dna_artifact_width)
+
+        self.spin_dna_predetect_snr = QDoubleSpinBox()
+        self.spin_dna_predetect_snr.setRange(1.0, 20.0)
+        self.spin_dna_predetect_snr.setDecimals(1)
+        self.spin_dna_predetect_snr.setValue(3.0)
+        dna_form.addRow(QLabel("自适应 SNR 基准 k₀"), self.spin_dna_predetect_snr)
 
         self.spin_dna_window = QSpinBox(); self.spin_dna_window.setRange(20, 600)
         self.spin_dna_window.setValue(60)
@@ -691,6 +746,10 @@ class MainWindow(QMainWindow):
 
         # DNA 配置
         c.dna.enable = self.cb_dna_enable.isChecked()
+        c.dna.prefilter_enable = self.cb_dna_prefilter.isChecked()
+        c.dna.artifact_sigma = self.spin_dna_artifact_sigma.value()
+        c.dna.artifact_max_width = self.spin_dna_artifact_width.value()
+        c.dna.predetection_snr = self.spin_dna_predetect_snr.value()
         c.dna.window = self.spin_dna_window.value()
         c.dna.step = self.spin_dna_step.value()
         c.dna.adaptive_filter_enable = self.cb_dna_adapt.isChecked()
@@ -705,36 +764,18 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("主参数检测中…")
             QApplication.processEvents()
 
-            y_smooth, baseline, y_corrected, features, det, noise = \
+            y_smooth, baseline, y_corrected, features, det, noise, pipeline = \
                 _run_one_in_memory(self.x, self.y, self.cfg)
 
-            # ---- DNA：动态噪声分析 ----
-            self.dna_sigma_local = None
-            self.dna_peak_windows = []
-            self.dna_anomaly = None
-            if self.cfg.dna.enable:
-                from algorithms import DynamicNoiseAnalyzer
-                dna = DynamicNoiseAnalyzer(self.cfg.dna)
-                result = dna.analyze(self.x, y_corrected)
-                sigma_local = result[0]
-                pwindows = result[2]
-                anomaly = result[3]
-                noise_stats = result[4]
-                y_dn = result[5]
-                self.dna_sigma_local = sigma_local
-                self.dna_peak_windows = pwindows
-                self.dna_anomaly = anomaly
-                self.dna_noise_stats = noise_stats
-
-                # DNA ③ 自适应滤波
-                if self.cfg.dna.adaptive_filter_enable:
-                    y_corrected = y_dn
-                noise = float(np.median(sigma_local))   # 用局部噪声中位替代全局
-                noise = float(np.median(sigma_local))   # 用局部噪声中位替代全局
-                if anomaly.warnings:
-                    self.statusBar().showMessage(
-                        f"DNA 告警：{anomaly.warnings[0]}"
-                    )
+            # DNA 已在正式峰检测之前完成；模型、已排除波动和辅助诊断分别保存。
+            self.dna_sigma_local = pipeline.sigma_local if self.cfg.dna.enable else None
+            self.dna_peak_windows = pipeline.peak_windows
+            self.dna_anomaly = pipeline.anomaly
+            self.dna_noise_stats = pipeline.noise_stats
+            self.dna_noise_model = pipeline.noise_model
+            self.dna_artifact_mask = pipeline.gate.artifact_mask
+            self.dna_protected_mask = pipeline.gate.protected_peak_mask
+            self.dna_artifacts = pipeline.gate.artifacts
 
             # ---- 第三级：峰质量过滤（打标 keep，不删数据）----
             from algorithms import PeakQualityFilter
@@ -756,12 +797,14 @@ class MainWindow(QMainWindow):
 
             # 保存到 output/main/
             _save_one(self.x, self.y, y_smooth, baseline, y_corrected,
-                      features, self.cfg, os.path.join(self.cfg.output_dir, "main"))
+                      features, self.cfg, os.path.join(self.cfg.output_dir, "main"),
+                      artifacts=self.dna_artifacts, pipeline=pipeline)
 
             self.btn_export.setEnabled(True)
             pos_n = sum(1 for f in kept if f["polarity"] == "positive")
             neg_n = sum(1 for f in kept if f["polarity"] == "negative")
             status_msg = f"主参数完成：保留 {n_keep}/{len(features)} 峰（正 {pos_n}，负 {neg_n}，过滤 {n_reject}）"
+            status_msg += f"；峰前已排除 {len(self.dna_artifacts)} 个波动（非仪器告警）"
             if self.dna_anomaly is not None and self.dna_anomaly.warnings:
                 status_msg += f"  ⚠ DNA {len(self.dna_anomaly.warnings)} 条告警"
             self.statusBar().showMessage(status_msg)
@@ -815,6 +858,9 @@ class MainWindow(QMainWindow):
         FP_ANNO = _fp(7)
         ax.plot(x, y, color="k", lw=0.9, label="信号")
         ax.axhline(0, color="gray", lw=0.8, ls=":")
+        for i, event in enumerate(self.dna_artifacts or []):
+            ax.axvspan(event.x_start, event.x_end, color="#ff6b6b", alpha=0.18,
+                       label="峰前已排除波动" if i == 0 else None)
 
         pos_feats = [f for f in features if f["polarity"] == "positive"]
         neg_feats = [f for f in features if f["polarity"] == "negative"]
@@ -867,10 +913,57 @@ class MainWindow(QMainWindow):
                 "width_right_x": "峰右(x)",
                 "area": "面积(梯形)",
                 "polarity": "极性",
+                "local_noise": "局部噪声",
+                "snr": "动态SNR",
+                "artifact_masked": "峰前已排除区",
+                "peak_start_idx": "动态起点索引",
+                "peak_end_idx": "动态终点索引(不含)",
+                "peak_start_x": "动态起点(x)",
+                "peak_end_x": "动态终点(x)",
+                "boundary_method": "边界方法",
+                "boundary_snr_floor": "边界SNR阈值",
                 "keep": "保留",
                 "rejection_reasons": "过滤原因",
             })
-            df.to_excel(path, index=False)
+            artifacts = pd.DataFrame(
+                [event.to_dict() for event in (self.dna_artifacts or [])])
+            with pd.ExcelWriter(path) as writer:
+                df.to_excel(writer, sheet_name="peaks", index=False)
+                artifacts.to_excel(
+                    writer, sheet_name="predetection_exclusions", index=False)
+                if self.dna_noise_model is not None:
+                    model = self.dna_noise_model
+                    pd.DataFrame({
+                        "x": self.x,
+                        "local_noise_sigma": model.sigma_local,
+                        "dynamic_snr_threshold_k": model.snr_threshold,
+                        "positive_detection_threshold": model.detection_threshold,
+                        "negative_detection_threshold": -model.detection_threshold,
+                        "boundary_amplitude_threshold": model.boundary_threshold,
+                        "adaptive_filter_window": model.filter_window,
+                        "protected_peak": self.dna_protected_mask,
+                        "predetection_excluded_waveform": self.dna_artifact_mask,
+                    }).to_excel(writer, sheet_name="dynamic_noise_model", index=False)
+                if self.dna_anomaly is not None:
+                    report = self.dna_anomaly
+                    stats = self.dna_noise_stats
+                    pd.DataFrame([{
+                        "instrument_status": report.instrument_status,
+                        "severity_score": report.severity_score,
+                        "warning_count": len(report.warnings),
+                        "warnings": " | ".join(report.warnings),
+                        "suggestions": " | ".join(report.suggestions),
+                        "spike_points": int(report.spike_mask.sum()),
+                        "ripple_points": int(report.hump_mask.sum()),
+                        "drift_points": int(report.drift_mask.sum()),
+                        "noise_mean": stats.mean,
+                        "noise_median": stats.median,
+                        "noise_max": stats.max,
+                        "noise_min": stats.min,
+                        "noise_stability": stats.stability_score,
+                        "noise_range_ratio": stats.range_ratio,
+                    }]).to_excel(
+                        writer, sheet_name="instrument_diagnostics", index=False)
             self.statusBar().showMessage(f"已导出: {path}")
         except Exception as e:
             QMessageBox.critical(self, "导出失败", str(e))
@@ -886,9 +979,16 @@ class MainWindow(QMainWindow):
 
         x = self.x
         sigma = self.dna_sigma_local
+        threshold = (self.dna_noise_model.detection_threshold
+                     if self.dna_noise_model is not None else sigma)
+        y_top = max(float(np.max(sigma)), float(np.max(threshold)), 1e-6) * 1.2
 
-        # σ(x) 主折线
+        # σ(x) 与提供给正式峰检测器的动态幅度阈值。
         ax.plot(x, sigma, color="navy", lw=1.0, label="局部 σ")
+        if self.dna_noise_model is not None:
+            ax.plot(x, threshold,
+                    color="#2f9e44", lw=1.0, ls="--",
+                    label="动态检测阈值 k(x)×σ(x)")
 
         # 用不同色带标注异常区段（来自 AnomalyReport）
         if self.dna_anomaly is not None:
@@ -900,17 +1000,22 @@ class MainWindow(QMainWindow):
             ]:
                 if not mask.any():
                     continue
-                ax.fill_between(x, 0, np.where(mask, np.max(sigma) * 1.1, 0),
+                ax.fill_between(x, 0, np.where(mask, y_top, 0),
                                 color=color, alpha=0.18, label=tag)
+        if self.dna_artifact_mask is not None and self.dna_artifact_mask.any():
+            ax.fill_between(
+                x, 0,
+                np.where(self.dna_artifact_mask, y_top, 0),
+                color="#4dabf7", alpha=0.18, label="峰前已排除波动（非仪器告警）")
 
         ax.set_xlabel("时间 / 采样点", fontproperties=FP)
-        ax.set_ylabel("局部噪声 σ (mAU)", fontproperties=FP_TITLE)
-        ax.set_title(f"DNA 动态噪声分析"
+        ax.set_ylabel("局部噪声 / 动态阈值幅度", fontproperties=FP_TITLE)
+        ax.set_title(f"DNA 动态噪声模型 · 峰前已排除 {len(self.dna_artifacts)} 个波动"
                      + (f"  ·  {len(self.dna_anomaly.warnings)} 条告警"
                         if self.dna_anomaly and self.dna_anomaly.warnings else ""),
                      fontproperties=FP_TITLE)
         ax.legend(loc="best", prop=FP)
-        ax.set_ylim(0, max(np.max(sigma) * 1.2, 1e-6))
+        ax.set_ylim(0, y_top)
 
         self.fig_noise.tight_layout()
         self.canvas_noise.draw_idle()
@@ -943,16 +1048,8 @@ class MainWindow(QMainWindow):
 
         # 主参数先跑一次（也走过滤），写入 00_MAIN
         self._sync_cfg()
-        y_sm, bl, y_corr, master_features, master_det, _ = \
+        y_sm, bl, y_corr, master_features, master_det, master_noise, master_pipeline = \
             _run_one_in_memory(self.x, self.y, self.cfg)
-
-        # DNA：主参数路径也走 DNA
-        master_noise = self.cfg.estimate_noise(y_corr)
-        if self.cfg.dna.enable:
-            from algorithms import DynamicNoiseAnalyzer
-            dna = DynamicNoiseAnalyzer(self.cfg.dna)
-            sigma_local, _, _, _ = dna.analyze(self.x, self.y)
-            master_noise = float(np.median(sigma_local))
 
         from algorithms import PeakQualityFilter
         qf_master = PeakQualityFilter(self.cfg.filter, noise_sigma=master_noise)
@@ -961,7 +1058,9 @@ class MainWindow(QMainWindow):
         self.features = master_features
 
         _save_one(self.x, self.y, y_sm, bl, y_corr, master_features,
-                  self.cfg, os.path.join(run_dir, "00_MAIN"))
+                  self.cfg, os.path.join(run_dir, "00_MAIN"),
+                  artifacts=master_pipeline.gate.artifacts,
+                  pipeline=master_pipeline)
         summary = [_summarize_row("主参数", master_features,
                                   os.path.join(run_dir, "00_MAIN"),
                                   self.cfg.peak.enable_negative)]
@@ -974,18 +1073,19 @@ class MainWindow(QMainWindow):
 
             exp_cfg = AppConfig()
             exp_cfg.preprocess = self.cfg.preprocess  # 共用预处理
+            exp_cfg.dna = self.cfg.dna                # 共用峰前噪声门控
             _apply_experiment(exp_cfg, exp)
 
-            y_sm2, bl2, y_corr2, feats2, det2, n2 = \
+            y_sm2, bl2, y_corr2, feats2, det2, n2, pipeline2 = \
                 _run_one_in_memory(self.x, self.y, exp_cfg)
             # 对照组也打标 keep
-            qf2 = PeakQualityFilter(exp_cfg.filter,
-                                    noise_sigma=exp_cfg.estimate_noise(y_corr2))
+            qf2 = PeakQualityFilter(exp_cfg.filter, noise_sigma=n2)
             feats2 = qf2.filter(feats2)
             out_dir = os.path.join(
                 run_dir, f"{i:02d}_{_safe_name(exp['name'])}")
             _save_one(self.x, self.y, y_sm2, bl2, y_corr2, feats2,
-                      exp_cfg, out_dir)
+                      exp_cfg, out_dir, artifacts=pipeline2.gate.artifacts,
+                      pipeline=pipeline2)
             summary.append(
                 _summarize_row(exp['name'], feats2, out_dir,
                                exp["enable_negative"]))
